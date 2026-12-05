@@ -1,0 +1,564 @@
+// Numora Cloud data model (per API_CONTRACT.md and blueprint §11)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  CUSTOMER
+  SUPPORT
+  FINANCE
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum TokenPurpose {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ProviderKind {
+  TELNYX
+  TWILIO
+}
+
+enum InventoryStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  UNAVAILABLE
+}
+
+enum CustomerNumberStatus {
+  PROVISIONING
+  ACTIVE
+  SUSPENDED
+  RELEASED
+  FAILED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  PROVISIONING
+  ACTIVE
+  FAILED
+  REFUNDED
+  CANCELED
+}
+
+enum SubscriptionStatus {
+  active
+  past_due
+  canceled
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  RECEIVED
+}
+
+enum CallDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum LedgerDirection {
+  CREDIT
+  DEBIT
+}
+
+enum TicketStatus {
+  OPEN
+  PENDING
+  CLOSED
+}
+
+model User {
+  id              String     @id @default(cuid())
+  name            String
+  email           String     @unique
+  passwordHash    String
+  emailVerifiedAt DateTime?
+  status          UserStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  roles           UserRole[]
+  sessions        Session[]
+  tokens          VerificationToken[]
+  verifications   CustomerVerification[]
+  numbers         CustomerNumber[]
+  orders          NumberOrder[]
+  subscriptions   Subscription[]
+  messages        Message[]
+  calls           Call[]
+  usageRecords    UsageRecord[]
+  payments        Payment[]
+  invoices        Invoice[]
+  refunds         Refund[]
+  wallet          WalletAccount?
+  ledgerEntries   LedgerEntry[]
+  apiKeys         ApiKey[]
+  webhookEndpoints WebhookEndpoint[]
+  tickets         SupportTicket[]
+  notifications   Notification[]
+}
+
+model Role {
+  id    String   @id @default(cuid())
+  name  RoleName @unique
+  users UserRole[]
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String // sha256 of the refresh token; raw token only ever leaves in the login response
+  userAgent        String?
+  ip               String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  id        String       @id @default(cuid())
+  userId    String
+  purpose   TokenPurpose
+  tokenHash String // sha256 of the raw token; raw token only ever leaves via email
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model CustomerVerification {
+  id           String             @id @default(cuid())
+  userId       String
+  status       VerificationStatus @default(PENDING)
+  level        String             @default("basic")
+  documentRef  String?
+  notes        String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ProviderAccount {
+  id             String       @id @default(cuid())
+  provider       ProviderKind @unique
+  displayName    String
+  isDefault      Boolean      @default(false)
+  enabled        Boolean      @default(true)
+  // Names of the environment variables that hold this provider's credentials.
+  // Secret values are NEVER stored in the database.
+  credentialsRef String       @default("")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+}
+
+model NumberInventory {
+  id               String          @id @default(cuid())
+  provider         ProviderKind
+  phoneNumber      String          @unique
+  countryCode      String
+  countryName      String          @default("")
+  type             String          @default("local") // local | mobile | tollfree
+  smsEnabled       Boolean         @default(false)
+  voiceEnabled     Boolean         @default(false)
+  monthlyCostCents Int?
+  status           InventoryStatus @default(AVAILABLE)
+  providerRef      String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  customerNumbers CustomerNumber[]
+  orders          NumberOrder[]
+}
+
+model CustomerNumber {
+  id                String               @id @default(cuid())
+  userId            String
+  provider          ProviderKind
+  phoneNumber       String
+  countryCode       String
+  type              String               @default("local")
+  smsEnabled        Boolean              @default(false)
+  voiceEnabled      Boolean              @default(false)
+  status            CustomerNumberStatus @default(PROVISIONING)
+  providerNumberId  String?
+  inventoryId       String?
+  monthlyPriceCents Int
+  nextRenewalAt     DateTime?
+  releasedAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inventory   NumberInventory? @relation(fields: [inventoryId], references: [id])
+  subscription Subscription?
+  messages    Message[]
+  calls       Call[]
+
+  @@index([userId])
+}
+
+model NumberOrder {
+  id                String       @id @default(cuid())
+  userId            String
+  provider          ProviderKind
+  countryCode       String
+  phoneNumber       String?
+  inventoryId       String?
+  numberType        String       @default("local")
+  smsRequired       Boolean      @default(true)
+  voiceRequired     Boolean      @default(false)
+  status            OrderStatus  @default(PENDING_PAYMENT)
+  paymentMethod     String       @default("wallet") // wallet | card
+  setupFeeCents     Int          @default(0)
+  monthlyPriceCents Int          @default(0)
+  totalChargedCents Int          @default(0)
+  providerOrderId   String?
+  failureReason     String?
+  idempotencyKey    String?      @unique
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inventory NumberInventory? @relation(fields: [inventoryId], references: [id])
+  invoices  Invoice[]
+  payments  Payment[]
+
+  @@index([userId])
+}
+
+model Subscription {
+  id                 String             @id @default(cuid())
+  userId             String
+  customerNumberId   String?            @unique
+  status             SubscriptionStatus @default(active)
+  source             String             @default("order") // order | admin
+  monthlyPriceCents  Int
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerNumber CustomerNumber? @relation(fields: [customerNumberId], references: [id])
+}
+
+model PricingPlan {
+  id                 String   @id @default(cuid())
+  name               String
+  description        String?
+  monthlyFeeCents    Int      @default(0)
+  includedSms        Int      @default(0)
+  includedVoiceMinutes Int    @default(0)
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model CountryPrice {
+  id                 String   @id @default(cuid())
+  countryCode        String   @unique
+  countryName        String
+  currency           String   @default("USD")
+  // All price fields are nullable on purpose: the seed creates the country
+  // list with prices UNSET, and a country is only orderable once an admin
+  // publishes real prices. No retail prices are ever invented.
+  monthlyPriceCents  Int?
+  setupFeeCents      Int?
+  smsOutboundCents   Int?
+  smsInboundCents    Int?
+  voicePerMinuteCents Int?
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model UsageRate {
+  id            String   @id @default(cuid())
+  key           String   @unique // SMS_OUTBOUND | SMS_INBOUND | VOICE_MINUTE
+  label         String
+  unitPriceCents Int? // null = not published yet (country price takes precedence)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model Message {
+  id                String           @id @default(cuid())
+  userId            String
+  customerNumberId  String?
+  provider          ProviderKind
+  providerMessageId String?          @unique
+  direction         MessageDirection
+  from              String
+  to                String
+  body              String
+  status            MessageStatus    @default(QUEUED)
+  errorCode         String?
+  costCents         Int?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerNumber CustomerNumber? @relation(fields: [customerNumberId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+model Call {
+  id              String        @id @default(cuid())
+  userId          String
+  customerNumberId String?
+  provider        ProviderKind
+  providerCallId  String?       @unique
+  direction       CallDirection
+  from            String
+  to              String
+  status          String        @default("initiated") // initiated|ringing|in-progress|completed|failed|missed|busy|no-answer
+  durationSeconds Int?
+  costCents       Int?
+  startedAt       DateTime?
+  endedAt         DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  customerNumber CustomerNumber? @relation(fields: [customerNumberId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+model UsageRecord {
+  id          String   @id @default(cuid())
+  userId      String
+  kind        String // SMS_OUTBOUND | SMS_INBOUND | VOICE_MINUTE | NUMBER_RENTAL
+  quantity    Float    @default(1)
+  amountCents Int
+  relatedType String?
+  relatedId   String?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Payment {
+  id                      String   @id @default(cuid())
+  userId                  String
+  provider                String   @default("STRIPE") // STRIPE | WALLET
+  amountCents             Int
+  currency                String   @default("usd")
+  status                  String   @default("pending") // pending|paid|failed|refunded|partially_refunded
+  purpose                 String   @default("TOPUP") // TOPUP | NUMBER_ORDER
+  stripePaymentIntentId   String?
+  stripeCheckoutSessionId String?
+  orderId                 String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order   NumberOrder? @relation(fields: [orderId], references: [id])
+  invoices Invoice[]
+  refunds Refund[]
+}
+
+model Invoice {
+  // Insert-only: no code path updates or deletes invoice rows after creation.
+  id          String   @id @default(cuid())
+  number      String   @unique
+  userId      String
+  paymentId   String?
+  orderId     String?
+  amountCents Int
+  currency    String   @default("usd")
+  status      String   @default("paid")
+  description String   @default("")
+  createdAt   DateTime @default(now())
+
+  user    User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payment Payment?     @relation(fields: [paymentId], references: [id])
+  order   NumberOrder? @relation(fields: [orderId], references: [id])
+}
+
+model WalletAccount {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  balanceCents Int      @default(0)
+  currency     String   @default("USD")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries LedgerEntry[]
+}
+
+model LedgerEntry {
+  // Append-only: entries are never updated or deleted; corrections are new
+  // entries. balanceAfterCents is the wallet balance immediately after this
+  // entry, written in the same transaction as the balance update.
+  id                String          @id @default(cuid())
+  walletId          String
+  userId            String
+  direction         LedgerDirection
+  amountCents       Int
+  balanceAfterCents Int
+  reason            String // TOPUP | NUMBER_PURCHASE | NUMBER_REFUND | SUBSCRIPTION_RENEWAL | SMS_CHARGE | CALL_CHARGE | ADMIN_ADJUSTMENT | REFUND
+  referenceType     String?
+  referenceId       String?
+  idempotencyKey    String?         @unique
+  createdById       String?
+  createdAt         DateTime        @default(now())
+
+  wallet WalletAccount @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model Refund {
+  id            String   @id @default(cuid())
+  userId        String
+  paymentId     String?
+  invoiceId     String?
+  amountCents   Int
+  reason        String
+  status        String   @default("RECORDED") // RECORDED (internal only) | PROCESSED (sent to Stripe) | FAILED
+  stripeRefundId String?
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payment Payment? @relation(fields: [paymentId], references: [id])
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  userId     String
+  label      String
+  keyHash    String // sha256 of the raw key; raw key shown once at creation
+  prefix     String // human-visible prefix, e.g. numora_live_ab12
+  status     String    @default("active") // active | revoked
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model WebhookEndpoint {
+  id        String   @id @default(cuid())
+  userId    String
+  url       String
+  events    Json     @default("[]")
+  status    String   @default("active")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String
+  actorRole  String?
+  action     String
+  entity     String
+  entityId   String?
+  details    Json?
+  createdAt  DateTime @default(now())
+}
+
+model SupportTicket {
+  id        String       @id @default(cuid())
+  userId    String
+  subject   String
+  status    TicketStatus @default(OPEN)
+  priority  String       @default("normal")
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages TicketMessage[]
+}
+
+model TicketMessage {
+  id         String   @id @default(cuid())
+  ticketId   String
+  authorId   String?
+  authorRole String // customer | staff
+  body       String
+  createdAt  DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String    @default("")
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SiteSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String // STRIPE | TELNYX | TWILIO
+  eventId     String
+  type        String
+  processedAt DateTime @default(now())
+
+  @@unique([provider, eventId])
+}
