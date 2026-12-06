@@ -22,14 +22,14 @@ export class AdminAuthController {
 
   @Get('state')
   async state() {
-    const count = await this.prisma.user.count();
-    return { setupRequired: count === 0 };
+    const admins = await this.prisma.userRole.count({ where: { role: { name: 'SUPER_ADMIN' } } });
+    return { setupRequired: admins === 0 };
   }
 
   @Post('setup')
   async setup(@Body() dto: RegisterDto) {
-    const count = await this.prisma.user.count();
-    if (count > 0) throw new ApiError(HttpStatus.FORBIDDEN, 'SETUP_CLOSED', 'Setup has already been completed.');
+    const admins = await this.prisma.userRole.count({ where: { role: { name: 'SUPER_ADMIN' } } });
+    if (admins > 0) throw new ApiError(HttpStatus.FORBIDDEN, 'SETUP_CLOSED', 'Setup has already been completed.');
     const user = await this.prisma.user.create({
       data: { name: dto.name, email: dto.email.toLowerCase().trim(), passwordHash: await bcrypt.hash(dto.password, 10), emailVerifiedAt: new Date() },
     });
